@@ -17,7 +17,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config, popups
-from .guard import FetchError, dump, fail
+from .guard import FetchError, dump, fail, log_note
 
 ACCOUNTS_NAV = "a.menu-header-text[aria-label='Accounts']"
 TRANSACTIONS_TAB = "button[role='tab']:has(.tab-label:text-is('Transactions'))"
@@ -140,18 +140,47 @@ def account_last4(page: Page) -> str:
     return match.group(1)
 
 
+REFUSAL_PAUSES_S = (5, 15, 30, 60)      # waits before asking SBI again, one per retry
+
+
 def wait_for_rows(page: Page, expect_rows: bool, timeout_s: float = 40) -> int:
     """The table frame shows up before its rows are loaded: reading at that
     moment gave 0 rows and a "done" that saved nothing. Wait until at least
-    one row is on the page. When rows are expected (this account has saved
-    rows) and none ever appear, stop with a clear error and a saved page,
-    rather than report success. Returns the row count."""
+    one row is on the page.
+
+    SBI's own server can also refuse the statement AFTER the frame is up
+    ("Unable to fetch details ... try again", its statement/view request
+    fails). That is retried: SBI is asked again (_ask_again) after growing
+    pauses, REFUSAL_PAUSES_S in all. Still refused: stop with an error that
+    says it is SBI's, not a login or parsing problem. When rows are expected
+    (this account has saved rows) and none ever appear, stop with a clear error
+    and a saved page, rather than report success. Returns the row count."""
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    refusals = 0
+    while True:
         count = page.locator(ROWS).count()
         if count:
             return count
         popups.dismiss(page)
+        if UNABLE_TO_FETCH.search(page.locator("body").inner_text()):
+            if refusals >= len(REFUSAL_PAUSES_S):
+                raise FetchError(
+                    f"SBI's own server refused the statement {refusals + 1} times (its statement/view request "
+                    "failed, the page says \"Unable to fetch details\"). This is not a login or parsing problem. "
+                    "Wait 10 to 15 minutes, then fetch again "
+                    f"(page saved to output/{dump(page, config.OUTPUT_DIR, 'unable-to-fetch')}).")
+            pause = REFUSAL_PAUSES_S[refusals]
+            refusals += 1
+            message = (f"SBI said it can't fetch the transactions (try {refusals} of {len(REFUSAL_PAUSES_S) + 1}); "
+                       f"asking again in {pause} s.")
+            print(message, flush=True)
+            log_note("SBI", message)
+            page.wait_for_timeout(pause * 1000)
+            _ask_again(page)
+            deadline = time.monotonic() + timeout_s       # a fresh wait after each retry
+            continue
+        if time.monotonic() >= deadline:
+            break
         page.wait_for_timeout(500)
     if expect_rows:
         fail(page, config.OUTPUT_DIR, "no-rows", "YONO's transaction table stayed empty; nothing was read or changed")

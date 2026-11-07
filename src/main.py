@@ -159,6 +159,10 @@ def run() -> tuple[str, int, int]:
 
     if failures and len(failures) == len(messages):   # every half failed
         raise failures[0]
+    if failures:
+        # One half failed and the other saved: the run must not end "done".
+        # What was saved stays saved; the message says which half is missing.
+        raise FetchError("  ·  ".join(messages))
     return "  ·  ".join(messages), added, total
 
 
