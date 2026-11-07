@@ -140,19 +140,30 @@ def account_last4(page: Page) -> str:
 
 
 def show_max_rows(page: Page) -> None:
-    """50 rows per page when offered; otherwise carry on with the default."""
+    """50 rows per page when offered; otherwise carry on with the default.
+    Tried twice, with a longer wait the second time (YONO's list can take
+    more than 10 seconds to reload). The message says what is really on the
+    page, counted from its rows, not what was asked for."""
     select = page.locator(ROWS_PER_PAGE)
     if not select.count():
         return
-    try:
-        first = page.locator(ROWS).first.inner_text()
-        select.first.select_option("50")
-        page.wait_for_function(
-            "([sel, before]) => { const r = document.querySelectorAll(sel);"
-            " return r.length > 10 || (r[0] && r[0].innerText !== before) || r.length < 10; }",
-            arg=[ROWS, first], timeout=10000)
-    except Exception as exc:
-        print(f"Couldn't switch to 50 rows per page ({type(exc).__name__}); reading 10 at a time.", flush=True)
+    last_error = None
+    for wait_ms in (15000, 30000):
+        try:
+            first = page.locator(ROWS).first.inner_text()
+            select.first.select_option("50", timeout=wait_ms)
+            page.wait_for_function(
+                "([sel, before]) => { const r = document.querySelectorAll(sel);"
+                " return r.length > 10 || (r[0] && r[0].innerText !== before) || r.length < 10; }",
+                arg=[ROWS, first], timeout=wait_ms)
+            return
+        except Exception as exc:
+            last_error = exc
+            if page.locator(ROWS).count() > 10:
+                return                      # the switch did work; only the wait timed out
+    shown = page.locator(ROWS).count()
+    print(f"Couldn't switch to 50 rows per page ({type(last_error).__name__}); reading {shown} at a time. "
+          "A full read takes more pages, so it takes longer.", flush=True)
 
 
 def parse_rows(page: Page) -> list[Txn]:
