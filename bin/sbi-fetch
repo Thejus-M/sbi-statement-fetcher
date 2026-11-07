@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# One command for the whole sbi fetch.
+#   SBI: savings account + SBI credit card, one login and OTP
+#   SBI_SKIP_CARD=1 savings only, SBI_CARD_ONLY=1 card only
+# Everything read is saved into the shared transactions database, then every
+# transfer is re-checked (the fetch itself does both; see guard.run_main).
+set -euo pipefail
+
+# Resolve through any symlink to the project on the external drive.
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+PROJECT="$(dirname "$HERE")"
+
+if [[ ! -x "$PROJECT/.venv/bin/python" ]]; then
+  echo "No venv in $PROJECT: run: uv venv .venv && uv pip install -r requirements.txt --python .venv/bin/python" >&2
+  exit 1
+fi
+
+cd "$PROJECT"
+mkdir -p output
+exec .venv/bin/python -m src.main "$@"
