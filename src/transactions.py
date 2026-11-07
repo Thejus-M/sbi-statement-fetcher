@@ -10,6 +10,7 @@ page. Markup confirmed from a saved page (output/debug_page_2.html):
 - Pagination: numbered buttons plus "Next" (button.nav, class nav-disabled
   when unusable) and a select#rowsPerPage with 10-50."""
 import re
+import time
 from dataclasses import dataclass
 
 from playwright.sync_api import Error as PlaywrightError
@@ -137,6 +138,24 @@ def account_last4(page: Page) -> str:
     if not match:
         fail(page, config.OUTPUT_DIR, "account-number", "Couldn't read the SBI account number")
     return match.group(1)
+
+
+def wait_for_rows(page: Page, expect_rows: bool, timeout_s: float = 40) -> int:
+    """The table frame shows up before its rows are loaded: reading at that
+    moment gave 0 rows and a "done" that saved nothing. Wait until at least
+    one row is on the page. When rows are expected (this account has saved
+    rows) and none ever appear, stop with a clear error and a saved page,
+    rather than report success. Returns the row count."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        count = page.locator(ROWS).count()
+        if count:
+            return count
+        popups.dismiss(page)
+        page.wait_for_timeout(500)
+    if expect_rows:
+        fail(page, config.OUTPUT_DIR, "no-rows", "YONO's transaction table stayed empty; nothing was read or changed")
+    return 0
 
 
 def show_max_rows(page: Page) -> None:

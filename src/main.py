@@ -39,9 +39,11 @@ def read_savings(page) -> tuple[str, int, int]:
     record.write_status("reading-transactions", "Reading SBI transactions…")
     transactions.open_transactions(page)
     last4 = transactions.account_last4(page)
-    transactions.show_max_rows(page)
-
     saved = record.known_ids(last4)
+    transactions.wait_for_rows(page, expect_rows=bool(saved))
+    transactions.show_max_rows(page)
+    transactions.wait_for_rows(page, expect_rows=bool(saved))   # again: the rows reload after the page-size switch
+
     known = set() if config.FULL_HISTORY else saved
     if config.FULL_HISTORY:
         print("FULL HISTORY: reading every row YONO still shows.", flush=True)
