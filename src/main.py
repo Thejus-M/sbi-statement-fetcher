@@ -41,7 +41,10 @@ def read_savings(page) -> tuple[str, int, int]:
     last4 = transactions.account_last4(page)
     transactions.show_max_rows(page)
 
-    known = record.known_ids(last4)
+    saved = record.known_ids(last4)
+    known = set() if config.FULL_HISTORY else saved
+    if config.FULL_HISTORY:
+        print("FULL HISTORY: reading every row YONO still shows.", flush=True)
     rows = transactions.collect_all(
         page, is_known=lambda t: record.to_widget_row(t, last4)["id"] in known)
     transactions.reconcile(rows)
@@ -49,7 +52,7 @@ def read_savings(page) -> tuple[str, int, int]:
     record.write_balance(last4, rows[0].balance if rows else None)
     added, total = record.write_transactions([record.to_widget_row(t, last4) for t in rows], rows, last4)
     if sys.stdout.isatty():  # the widget log gets counts only
-        transactions.print_table([t for t in rows if record.to_widget_row(t, last4)["id"] not in known])
+        transactions.print_table([t for t in rows if record.to_widget_row(t, last4)["id"] not in saved])
     return f"SBI: {added} new transactions, {total} saved.", added, total
 
 

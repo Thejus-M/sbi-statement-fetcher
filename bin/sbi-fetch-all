@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Fetch EVERY transaction YONO still shows: the savings account (all pages)
+# and the SBI credit card, with one login and one OTP.
+#   sbi-fetch-all
+# Same as sbi-fetch, with SBI_FULL_HISTORY=1: no stopping at rows already
+# saved. Rows already saved are not duplicated. Slower than a normal fetch.
+#   SBI_SKIP_CARD=1 sbi-fetch-all   savings only
+#   SBI_CARD_ONLY=1 sbi-fetch-all   card only
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+PROJECT="$(dirname "$HERE")"
+
+if [[ ! -x "$PROJECT/.venv/bin/python" ]]; then
+  echo "No venv in $PROJECT: run: uv venv .venv && uv pip install -r requirements.txt --python .venv/bin/python" >&2
+  exit 1
+fi
+
+cd "$PROJECT"
+mkdir -p output
+export SBI_FULL_HISTORY=1
+exec .venv/bin/python -m src.main "$@"

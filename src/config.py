@@ -32,3 +32,7 @@ CARD_OWN_LOGIN = bool(SBICARD_USERNAME and SBICARD_PASSWORD)
 # savings account only, SBI_CARD_ONLY=1 the card only.
 SKIP_CARD = os.environ.get("SBI_SKIP_CARD") == "1"
 CARD_ONLY = os.environ.get("SBI_CARD_ONLY") == "1"
+# SBI_FULL_HISTORY=1 (the sbi-fetch-all command): read every savings row YONO
+# still shows, not only down to the first rows already saved. Rows already
+# saved are not duplicated: each row is saved under an id made from its content.
+FULL_HISTORY = os.environ.get("SBI_FULL_HISTORY") == "1"
