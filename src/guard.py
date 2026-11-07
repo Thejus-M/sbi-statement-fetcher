@@ -14,6 +14,7 @@ import select
 import signal
 import subprocess
 import sys
+import time
 import tempfile
 import threading
 import traceback
@@ -77,6 +78,8 @@ def atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
 
 
 def atomic_write_json(path: Path, data, mode: int = 0o600) -> None:
+    if _RUNLOG is not None and path.name.endswith("fetch-status.json") and isinstance(data, dict):
+        _RUNLOG.step(data.get("stage"), data.get("message"))      # every status change is a logged step
     atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode)
 
 
@@ -355,6 +358,8 @@ def install_dialog_guard(page: Page) -> None:
         with suppress(PlaywrightError):
             dialog.dismiss()
     page.on("dialog", on_dialog)
+    page.on("framenavigated", lambda f: log_note("NAV", _page_url(f.url)) if f == page.main_frame else None)
+    page.on("requestfailed", lambda r: log_note("NETERR", f"{r.method} {_page_url(r.url)} {r.failure}") if r.resource_type in ("document", "xhr", "fetch") else None)
 
 
 def install_page_guards(context, page: Page) -> None:
@@ -425,6 +430,104 @@ def _on_signal(signum, frame):
     raise Cancelled("Fetch cancelled.")
 
 
+# --- run log ------------------------------------------------------------------
+
+_RUNLOG: "RunLog | None" = None
+LOGS_TO_KEEP = 20
+
+
+class _Tee:
+    """stdout/stderr that also writes each finished line, with a time, to the
+    run log. Everything else (isatty, fileno, encoding) is the real stream's,
+    so code that checks for a terminal keeps working."""
+
+    def __init__(self, stream, log: "RunLog", tag: str):
+        self._stream, self._log, self._tag, self._buf = stream, log, tag, ""
+
+    def write(self, text):
+        count = self._stream.write(text)
+        self._buf += text
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            if line.strip():
+                self._log.line(self._tag, line)
+        return count
+
+    def flush(self):
+        self._stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+class RunLog:
+    """One timestamped file per run in output/logs/: every step the fetcher
+    reports, every page it opens, every line it prints (digits in popups are
+    already masked), and at the end the step where it failed. No passwords,
+    OTP codes, answers or page query strings are written."""
+
+    def __init__(self, bank: str, output_dir: Path):
+        folder = output_dir / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = folder / f"{bank.lower()}-{datetime.now():%Y%m%d-%H%M%S}.log"
+        self._fh = open(self.path, "a", encoding="utf-8", buffering=1)
+        os.chmod(self.path, 0o600)
+        self.t0 = time.monotonic()
+        self.bank = bank
+        self.step_name, self.step_message, self.step_at = "starting", "", 0.0
+        self.steps = 0
+        with suppress(OSError):
+            latest = folder / f"{bank.lower()}-latest.log"
+            latest.unlink(missing_ok=True)
+            latest.symlink_to(self.path.name)
+        with suppress(OSError):
+            old = sorted(folder.glob(f"{bank.lower()}-2*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for p in old[LOGS_TO_KEEP:]:
+                p.unlink()
+
+    def line(self, tag: str, text: str) -> None:
+        with suppress(Exception):
+            self._fh.write(f"{datetime.now():%H:%M:%S} +{time.monotonic() - self.t0:6.1f}s  {tag:<5} {text}\n")
+
+    def step(self, stage, message) -> None:
+        self.steps += 1
+        self.step_name, self.step_message, self.step_at = str(stage), str(message or ""), time.monotonic() - self.t0
+        self.line("STEP", f"{stage}  {message or ''}".rstrip())
+
+    @classmethod
+    def start(cls, bank: str, output_dir: Path) -> "RunLog":
+        global _RUNLOG
+        log = _RUNLOG = cls(bank, output_dir)
+        sys.stdout, sys.stderr = _Tee(sys.stdout, log, "OUT"), _Tee(sys.stderr, log, "ERR")
+        log.line("START", f"{bank} fetch, pid {os.getpid()}")
+        print(f"Log: {log.path}", flush=True)
+        return log
+
+    def finish(self, state: str, message: str, code: int, added=None, total=None) -> None:
+        took = time.monotonic() - self.t0
+        if state == "done":
+            self.line("END", f"done in {took:.0f}s: {message}")
+        else:
+            self.line("END", f"{state.upper()} in {took:.0f}s")
+            self.line("WHERE", f"last step was '{self.step_name}' ({self.step_message}) "
+                               f"which began {self.step_at:.0f}s into the run; the run stopped {took - self.step_at:.0f}s later")
+            self.line("WHY", message)
+            print(f"\nStopped at step '{self.step_name}': {message}", file=sys.stderr, flush=True)
+        print(f"Full log: {self.path}", flush=True)
+        with suppress(Exception):
+            self._fh.close()
+
+
+def log_note(tag: str, text: str) -> None:
+    """A line in the current run's log (nothing when no run is logging)."""
+    if _RUNLOG is not None:
+        _RUNLOG.line(tag, text)
+
+
+def _page_url(url: str) -> str:
+    return re.sub(r"[?#].*$", "", url or "")[:140]
+
+
 def run_main(run, write_status, bank: str, output_dir: Path) -> None:
     """Run `run()` (returns the done message) so that the status file always
     ends as done / error / cancelled, only one fetch runs at a time, and the
@@ -439,6 +542,8 @@ def run_main(run, write_status, bank: str, output_dir: Path) -> None:
     except OSError:
         print(f"Another {bank} fetch is already running.", file=sys.stderr)
         sys.exit(1)
+
+    runlog = RunLog.start(bank, output_dir)
 
     run_id = None
     with suppress(Exception):  # run history is nice to have, never a reason to fail
@@ -494,5 +599,6 @@ def run_main(run, write_status, bank: str, output_dir: Path) -> None:
             pid_file = output_dir / "fetch.pid"
             if pid_file.read_text().strip() == str(os.getpid()):
                 pid_file.unlink()
+    runlog.finish(final[0], final[1], code)
     print(f"{final[0]}: {final[1]}", flush=True)
     sys.exit(code)
