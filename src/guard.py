@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import traceback
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -221,13 +221,91 @@ def _dialog_text(dialog) -> str:
     return " ".join(text.split())
 
 
+# Wider than DISMISS_RE: buttons that step through or close a "What's New" tour,
+# a promo or a feature announcement. Still filtered by NEVER_RE.
+SOFT_RE = re.compile(
+    r"^(next|done|finish|got it|understood|explore later|not interested|no,? thanks?|maybe later|"
+    r"remind me later|skip( tour| all)?|dismiss|close|cancel|ok|okay|continue later|later|not now|x|×|✕|✖)$", re.I)
+CLOSE_ICONS_WIDE = (CLOSE_ICONS + ", [class*='close' i], [id*='close' i], [aria-label*='dismiss' i], "
+                    "[title*='close' i], mat-icon:has-text('close'), mat-icon:has-text('clear'), "
+                    "i.fa-times, i.fa-xmark, [data-dismiss], [data-bs-dismiss]")
+BACKDROPS = ".cdk-overlay-backdrop, .modal-backdrop, .overlay-backdrop, .mat-dialog-backdrop"
+
+
+def _debug_dump(page: Page, step: str) -> str:
+    out = Path(__file__).resolve().parent.parent / "output"
+    with suppress(Exception):
+        return dump(page, out, step)
+    return "(dump failed)"
+
+
+def _try_close(page: Page, d, level: int, keepalive_re: str | None) -> str:
+    """One more way to close popup `d`. Each level is blunter than the last.
+    Returns a word for what was tried."""
+    if level == 0:
+        button = (_find_button(d, re.compile(keepalive_re, re.I), allow_never=True) if keepalive_re else None) \
+            or _find_button(d, DISMISS_RE)
+        if button is None:
+            icons = d.locator(CLOSE_ICONS)
+            button = icons.first if icons.count() and icons.first.is_visible() else None
+        if button is not None:
+            with suppress(PlaywrightError):
+                button.click(timeout=5000)
+            return "button"
+        page.keyboard.press("Escape")
+        return "escape"
+    if level == 1:
+        button = _find_button(d, SOFT_RE)
+        if button is None:
+            icons = d.locator(CLOSE_ICONS_WIDE)
+            for i in range(min(icons.count(), 10)):
+                with suppress(PlaywrightError):
+                    if icons.nth(i).is_visible():
+                        button = icons.nth(i)
+                        break
+        if button is not None:
+            with suppress(PlaywrightError):
+                button.click(timeout=5000, force=True)
+            return "wide button"
+        page.keyboard.press("Escape")
+        return "escape"
+    if level == 2:
+        with suppress(PlaywrightError):
+            box = d.bounding_box()
+            if box:   # the usual spot of a close cross: the top-right corner
+                page.mouse.click(box["x"] + box["width"] - 20, box["y"] + 20)
+        page.keyboard.press("Escape")
+        return "corner click"
+    if level == 3:
+        with suppress(PlaywrightError):
+            page.locator(BACKDROPS).last.click(timeout=3000, position={"x": 3, "y": 3}, force=True)
+        return "backdrop click"
+    # Last resort: take the overlay out of the page. Stop rules were already
+    # checked, so this is only reached by a popup that said nothing to stop for.
+    with suppress(PlaywrightError):
+        d.evaluate("""(el, backdrops) => {
+            const host = el.closest('.cdk-overlay-pane, .modal, .cdk-global-overlay-wrapper') || el;
+            host.remove();
+            document.querySelectorAll(backdrops).forEach(b => b.remove());
+            document.body.classList.remove('modal-open', 'cdk-global-scrollblock');
+            document.body.style.overflow = '';
+        }""", BACKDROPS)
+    return "removed from the page"
+
+
 def handle_popups(page: Page, dialog_selector: str, stop_rules=(), keepalive_re: str | None = None,
-                  ignore_selector: str | None = None, max_rounds: int = 5) -> list[str]:
-    """Close nags (offers, KYC/profile updates, surveys, app download, "remind
-    me later" password expiry) and raise for popups that need the user.
+                  ignore_selector: str | None = None, max_rounds: int = 12) -> list[str]:
+    """Close nags (offers, KYC/profile updates, surveys, app download,
+    "What's New" tours, "remind me later" password expiry) and raise for
+    popups that need the user.
+
+    A popup that stays open is attacked in stages, from the polite button to
+    taking it out of the page (_try_close). Only a popup that survives all of
+    them stops the run, and then the page is saved to output/ so the next
+    fix is a look at a file, not a guess.
     Returns a short, digit-masked note per popup handled."""
     notes: list[str] = []
-    last_text = None
+    tries: dict[str, int] = {}
     for _ in range(max_rounds):
         dialogs = page.locator(dialog_selector)
         visible = []
@@ -248,38 +326,63 @@ def handle_popups(page: Page, dialog_selector: str, stop_rules=(), keepalive_re:
         for rule in stop_rules:
             if rule.pattern.search(text) and not (rule.soft and can_dismiss):
                 raise rule.exc(rule.message)
-        if text == last_text:
-            raise FetchError(f"A popup could not be closed: \"{mask_digits(text[:80])}\"")
-        last_text = text
-        button = (_find_button(d, re.compile(keepalive_re, re.I), allow_never=True) if keepalive_re else None) \
-            or _find_button(d, DISMISS_RE)
-        if button is None:
-            icons = d.locator(CLOSE_ICONS)
-            button = icons.first if icons.count() and icons.first.is_visible() else None
-        if button is not None:
-            with suppress(PlaywrightError):
-                button.click(timeout=5000)
-        else:
-            page.keyboard.press("Escape")
+        level = tries.get(text, 0)
+        if level > 4:
+            where = _debug_dump(page, "popup-stuck")
+            raise FetchError(f"A popup could not be closed: \"{mask_digits(text[:80])}\" "
+                             f"(page saved to output/{where})")
+        tries[text] = level + 1
+        how = _try_close(page, d, level, keepalive_re)
         with suppress(PlaywrightError):
             d.wait_for(state="hidden", timeout=3000)
         note = mask_digits(text[:60])
         notes.append(note)
-        print(f"popup handled: {note}", flush=True)
+        print(f"popup handled ({how}): {note}", flush=True)
     return notes
 
 
-def install_page_guards(context, page: Page) -> None:
-    """Native alert/confirm dialogs are dismissed (so they never block a
-    step) and extra tabs from ads or links are closed."""
+# Contexts that are, right now, expecting a tab of their own to open (see
+# keep_new_pages). Keyed by id() rather than set on the Playwright object,
+# which does not take attributes of ours.
+_KEEPING_NEW_PAGES: set[int] = set()
+
+
+def install_dialog_guard(page: Page) -> None:
+    """Dismiss native alert/confirm dialogs on this page, so they never block
+    a step. Used on its own for a tab the bank opened mid-run."""
     def on_dialog(dialog):
         print(f"browser dialog dismissed: {mask_digits(dialog.message[:80])}", flush=True)
         with suppress(PlaywrightError):
             dialog.dismiss()
     page.on("dialog", on_dialog)
-    context.on("page", lambda p: p.close() if p != page else None)
+
+
+def install_page_guards(context, page: Page) -> None:
+    """Native alert/confirm dialogs are dismissed (so they never block a
+    step) and extra tabs from ads or links are closed — unless the step is
+    inside keep_new_pages(), which is how a link that opens the bank's own
+    second tab is followed."""
+    install_dialog_guard(page)
+
+    def on_page(opened):
+        if opened is page or id(context) in _KEEPING_NEW_PAGES:
+            return
+        with suppress(PlaywrightError):
+            opened.close()
+    context.on("page", on_page)
     page.set_default_timeout(20000)
     page.set_default_navigation_timeout(60000)
+
+
+@contextmanager
+def keep_new_pages(context):
+    """Inside this block a tab the site opens is kept instead of closed, and
+    native dialogs are dismissed on it too."""
+    _KEEPING_NEW_PAGES.add(id(context))
+    try:
+        yield
+    finally:
+        _KEEPING_NEW_PAGES.discard(id(context))
 
 
 # --- stdin --------------------------------------------------------------------

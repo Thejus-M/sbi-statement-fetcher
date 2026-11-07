@@ -12,10 +12,11 @@ page. Markup confirmed from a saved page (output/debug_page_2.html):
 import re
 from dataclasses import dataclass
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from . import config, popups
-from .guard import FetchError, fail
+from .guard import FetchError, dump, fail
 
 ACCOUNTS_NAV = "a.menu-header-text[aria-label='Accounts']"
 TRANSACTIONS_TAB = "button[role='tab']:has(.tab-label:text-is('Transactions'))"
@@ -26,6 +27,14 @@ NEXT_BUTTON = ".pagination button:has-text('Next')"
 ACTIVE_PAGE = ".pagination button.active-page"
 SELECTED_ACCOUNT = "app-transaction-account-summary .accountStore"
 ACCOUNT_NUMBER_RE = re.compile(r"X+(\d{4})\b")
+# SBI's own backend giving up on the account page: an app-error-page saying
+# "Unable to fetch details ... please try again" where the table belongs.
+# Asking again usually works, so it is retried rather than reported as a
+# missing table — which is what it used to look like.
+UNABLE_TO_FETCH = re.compile(r"unable to fetch details|unable to fetch .{0,30}at the moment", re.I)
+RETRY_BUTTON = "button:has-text('Try Again'), button:has-text('Retry'), button:has-text('Refresh')"
+SUMMARY_TAB = "button[role='tab']:has(.tab-label:text-is('Account Summary'))"
+OPEN_ATTEMPTS = 3
 _AMOUNT_RE = re.compile(r"(-)?\s*₹?\s*([\d,]+\.\d{2})\s*(Dr|Cr)?", re.I)
 # Direction written in the description: "UPI/DR/", "TRANSFER TO" = money out.
 _DEBIT_TEXT = re.compile(r"/DR/|\bTRANSFER TO\b|\bDEBIT\b", re.I)
@@ -66,17 +75,55 @@ def open_transactions(page: Page) -> None:
     except PlaywrightTimeoutError:
         popups.dismiss(page)
         fail(page, config.OUTPUT_DIR, "accounts-link", "Couldn't click Accounts in the SBI top menu")
-    for attempt in range(2):
+    refused = False
+    # SBI's backend wobbles for longer than the next click: wait a little
+    # more each time rather than asking three times in twelve seconds.
+    pauses = (5000, 15000)
+    for attempt in range(OPEN_ATTEMPTS):
         try:
             page.locator(TABLE).wait_for(state="visible", timeout=15000)
             return
         except PlaywrightTimeoutError:
             popups.dismiss(page)
+            if UNABLE_TO_FETCH.search(page.locator("body").inner_text()):
+                refused = True
+                print(f"SBI said it can't fetch the account details (try {attempt + 1} of "
+                      f"{OPEN_ATTEMPTS}); asking again.", flush=True)
+                _ask_again(page)
+                if attempt < len(pauses):
+                    page.wait_for_timeout(pauses[attempt])
+                continue
             # The account page opened on another tab (e.g. Account Summary).
             tab = page.locator(TRANSACTIONS_TAB)
             if tab.count():
                 tab.first.click(timeout=10000)
+    if refused:
+        raise FetchError("SBI answered \"Unable to fetch details\" for the savings account "
+                         f"{OPEN_ATTEMPTS} times. That is SBI's own error, not a login problem. "
+                         "Try the fetch again in a few minutes (page saved to "
+                         f"output/{dump(page, config.OUTPUT_DIR, 'unable-to-fetch')}).")
     fail(page, config.OUTPUT_DIR, "transactions-table", "The SBI transactions table didn't appear")
+
+
+def _ask_again(page: Page) -> None:
+    """Make SBI run the request again: its own Try Again button when there is
+    one, otherwise off the Transactions tab and back onto it."""
+    retry = page.locator(RETRY_BUTTON)
+    if retry.count() and retry.first.is_visible():
+        try:
+            retry.first.click(timeout=8000)
+            page.wait_for_timeout(4000)
+            return
+        except PlaywrightError:
+            pass
+    for selector in (SUMMARY_TAB, TRANSACTIONS_TAB):
+        tab = page.locator(selector)
+        if tab.count():
+            try:
+                tab.first.click(timeout=8000)
+                page.wait_for_timeout(2500)
+            except PlaywrightError:
+                continue
 
 
 def account_last4(page: Page) -> str:
