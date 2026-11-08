@@ -187,6 +187,49 @@ def wait_for_rows(page: Page, expect_rows: bool, timeout_s: float = 40) -> int:
     return 0
 
 
+STATEMENTS_TAB = "button[role='tab']:has(.tab-label:text-is('Statements'))"
+
+
+def _visible_labels(page: Page, limit: int = 60) -> list[str]:
+    """Short text of the visible buttons, tabs, selects and inputs on the page,
+    to learn what date controls YONO offers. Page text only, no numbers kept
+    longer than the label itself; account digits are masked by YONO already."""
+    labels = page.evaluate("""() => [...document.querySelectorAll(
+        'button, [role=tab], [role=option], select, input, mat-select, label, a')]
+      .filter(e => e.offsetParent !== null)
+      .map(e => (e.innerText || e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.name || '').trim())
+      .filter(t => t && t.length < 60)""")
+    seen, out = set(), []
+    for text in labels:
+        text = " ".join(text.split())
+        if text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out[:limit]
+
+
+def probe_history(page: Page, rows: list["Txn"], pages_note: str = "") -> None:
+    """Full-history diagnostics, written to the run log and to output/debug:
+    where the Transactions list ended and which date controls YONO offers on
+    the Transactions and Statements tabs. Never raises: it must not cost the run."""
+    try:
+        if rows:
+            print(f"Transactions list ended at {rows[-1].date} (oldest row), newest {rows[0].date}; "
+                  f"{len(rows)} rows{pages_note}.", flush=True)
+        print("Transactions tab controls: " + " | ".join(_visible_labels(page)), flush=True)
+        print(f"(page saved to output/{dump(page, config.OUTPUT_DIR, 'transactions-view')})", flush=True)
+        tab = page.locator(STATEMENTS_TAB)
+        if tab.count():
+            tab.first.click(timeout=8000)
+            page.wait_for_timeout(4000)
+            print("Statements tab controls: " + " | ".join(_visible_labels(page)), flush=True)
+            print(f"(page saved to output/{dump(page, config.OUTPUT_DIR, 'statements-tab')})", flush=True)
+        else:
+            print("No Statements tab found on this page.", flush=True)
+    except Exception as exc:                       # diagnostics only
+        print(f"History probe failed: {type(exc).__name__}", flush=True)
+
+
 def show_max_rows(page: Page) -> None:
     """50 rows per page when offered; otherwise carry on with the default.
     Tried twice, with a longer wait the second time (YONO's list can take

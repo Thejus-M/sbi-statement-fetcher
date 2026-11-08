@@ -55,6 +55,10 @@ def read_savings(page) -> tuple[str, int, int]:
     added, total = record.write_transactions([record.to_widget_row(t, last4) for t in rows], rows, last4)
     if sys.stdout.isatty():  # the widget log gets counts only
         transactions.print_table([t for t in rows if record.to_widget_row(t, last4)["id"] not in saved])
+    if config.FULL_HISTORY:
+        # After the rows are saved, so a probe can never cost data: where the list
+        # ended, and which date controls YONO offers on its Transactions and Statements tabs.
+        transactions.probe_history(page, rows)
     return f"SBI: {added} new transactions, {total} saved.", added, total
 
 
