@@ -27,6 +27,7 @@ Money out is negative, as everywhere else in the database.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -394,6 +395,30 @@ def _ordinal(day: int) -> str:
     return "th" if 11 <= day % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
 
 
+# How the page says a bill is settled. NOT confirmed against a real paid page yet (no capture of
+# one exists: see `save_summary_text`); the zero / blank due check in summary_from_text is the
+# other way a paid bill shows. "Pay Now", "Schedule Payments" and "payment history" are not paid.
+PAID_WORDING = re.compile(
+    r"\b(?:bill paid|fully paid|paid in full|no (?:dues?|payment due|amount due)|"
+    r"payment (?:successful|received)|paid)\b", re.I)     # "Nil" is not here: a nil due reads as no money, so NO DUES
+_NOT_PAID_WORDING = re.compile(r"pay now|schedule|payment history|pay bill|make a payment|how to pay", re.I)
+_DUE_LABEL = re.compile(r"(?:total|minimum|min)\.?\s*amount due|amount due|min(?:imum)? due", re.I)
+
+
+def paid_wording(lines: list[str]) -> str:
+    """The paid wording printed beside the bill's due lines (within two lines either side), or ''."""
+    for i, line in enumerate(lines):
+        if not _DUE_LABEL.search(line):
+            continue
+        for near in lines[max(0, i - 2): i + 4]:
+            if _NOT_PAID_WORDING.search(near):
+                continue
+            m = PAID_WORDING.search(near)
+            if m:
+                return m.group(0)
+    return ""
+
+
 def summary_from_text(text: str) -> dict:
     """The bill, in the shape txdb's set_card_cycle takes — the same one the
     HDFC and ICICI cards are saved in."""
@@ -418,7 +443,15 @@ def summary_from_text(text: str) -> dict:
         out["unbilled_amount"] = out["unbilled_purchases"] = f"₹ {unbilled:,.2f}"
 
     due = out.get("upcoming_payment_due") or out.get("total_outstanding")
-    out["payment_status"] = "NO DUES" if not money_value(due or "") else "AMOUNT DUE"
+    if paid_wording(lines):
+        # The page says the bill is settled. SBI's "Current Outstanding" already has the payment taken
+        # off, so everything still outstanding is this cycle's spend (next bill), and nothing is due now.
+        out["payment_status"] = "PAID"
+        out["upcoming_payment_due"] = out["minimum_due"] = "₹ 0.00"
+        if outstanding is not None:
+            out["unbilled_amount"] = out["unbilled_purchases"] = f"₹ {outstanding:,.2f}"
+    else:
+        out["payment_status"] = "NO DUES" if not money_value(due or "") else "AMOUNT DUE"
     network = NETWORK_RE.search(text)
     out["network"] = _clean(network.group(1)).upper().replace(" ", "") if network else ""
     out["name"] = _card_name(lines, out["network"])
@@ -427,7 +460,34 @@ def summary_from_text(text: str) -> dict:
 
 
 def read_summary(page: Page) -> dict:
-    return summary_from_text(page.locator("body").inner_text())
+    text = page.locator("body").inner_text()
+    save_summary_text(text)
+    return summary_from_text(text)
+
+
+def save_summary_text(text: str, keep: int = 5) -> None:
+    """Keep the text of the card summary page, newest `keep`, so what the page says about a paid bill
+    can be read from a real capture (pages are otherwise dumped only when a step fails). Private file."""
+    folder = config.OUTPUT_DIR / "debug"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{datetime.now():%Y%m%d-%H%M%S}-card-summary.txt"
+        path.write_text(text, encoding="utf-8")
+        os.chmod(path, 0o600)
+        for old in sorted(folder.glob("*-card-summary.txt"), key=lambda p: p.stat().st_mtime, reverse=True)[keep:]:
+            old.unlink()
+    except OSError:
+        pass                                    # a capture is a convenience, never a reason to fail
+
+
+def last_payment(rows: list) -> tuple[str, str]:
+    """(amount, date) of the newest payment received among the card's rows, as the widget shows them
+    ("₹ 639.82", "06 Nov 2026"); ("", "") when there is none. A payment is money in whose text says so."""
+    pays = [r for r in rows if r.amount > 0 and re.search(r"payment|received|thank", r.description, re.I)]
+    if not pays:
+        return "", ""
+    newest = max(pays, key=lambda r: r.iso)
+    return f"₹ {newest.amount:,.2f}", f"{datetime.fromisoformat(newest.iso):%d %b %Y}"
 
 
 # --- getting to the transactions --------------------------------------------
@@ -486,6 +546,11 @@ def read_card(page: Page, on_status=None) -> Card:
     if not card.billed and not card.unbilled:
         print("No card transactions could be read; page saved to "
               f"output/{dump(page, config.OUTPUT_DIR, 'card-transactions')}", flush=True)
+    # The site prints no last payment on the summary page; it is the newest payment row.
+    if not card.overview.get("last_payment_amount"):
+        amount, day = last_payment(card.billed + card.unbilled)
+        if amount:
+            card.overview["last_payment_amount"], card.overview["last_payment_date"] = amount, day
     return card
 
 

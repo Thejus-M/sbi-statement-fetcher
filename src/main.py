@@ -70,7 +70,9 @@ def _save_card(read) -> tuple[str, int, int]:
     if sys.stdout.isatty():
         card.print_table(read.billed + read.unbilled)
     due = read.overview.get("upcoming_payment_due") or read.overview.get("total_outstanding") or ""
-    return f"Card ••{read.last4}: {added} new, {total} saved" + (f", {due} due." if due else "."), added, total
+    paid = read.overview.get("payment_status") == "PAID"
+    tail = ", bill paid." if paid else (f", {due} due." if due else ".")
+    return f"Card ••{read.last4}: {added} new, {total} saved" + tail, added, total
 
 
 def read_card_from_yono(context, page) -> tuple[str, int, int]:
