@@ -28,7 +28,7 @@ from contextlib import suppress
 
 from playwright.sync_api import sync_playwright
 
-from . import browser, card, card_login, card_yono, config, login, record, record_card, transactions
+from . import browser, card, card_login, card_yono, config, login, record, record_card, snapshot, transactions
 from .guard import ActionNeeded, Cancelled, FetchError, first_line, install_page_guards, run_main
 
 LOGOUT_BUTTON = "button.logout"
@@ -75,11 +75,15 @@ def _save_card(read) -> tuple[str, int, int]:
     return f"Card ••{read.last4}: {added} new, {total} saved" + tail, added, total
 
 
-def read_card_from_yono(context, page) -> tuple[str, int, int]:
+def read_card_from_yono(context, page, notes: list[str] | None = None) -> tuple[str, int, int]:
     """The card, out of the session the savings half is already using."""
     card_page = card_yono.open_card(context, page, record.write_status)
     try:
-        return _save_card(card.read_card(card_page, record.write_status))
+        result = _save_card(card.read_card(card_page, record.write_status))
+        # After the save, so the snapshot can never cost the card's data.
+        if notes is not None:
+            notes.append(snapshot.card(card_page))
+        return result
     finally:
         # Close the tab YONO opened, so the logout click lands on YONO.
         if card_page is not page:
@@ -113,6 +117,7 @@ def run() -> tuple[str, int, int]:
     record.write_status("starting", "Opening SBI…")
     messages: list[str] = []
     failures: list[BaseException] = []
+    snap_notes: list[str] = []
     added = total = 0
 
     def half(name, step) -> None:
@@ -149,7 +154,10 @@ def run() -> tuple[str, int, int]:
                 if not config.CARD_ONLY:
                     half("savings", lambda: read_savings(page))
                 if not config.SKIP_CARD and not config.CARD_OWN_LOGIN:
-                    half("card", lambda: read_card_from_yono(context, page))
+                    half("card", lambda: read_card_from_yono(context, page, snap_notes))
+                if not config.CARD_ONLY:
+                    # Deposits and the statement date picker, after both halves are saved.
+                    snap_notes.append(snapshot.yono(page))
             finally:
                 if logged_in:
                     with suppress(Exception):
@@ -165,6 +173,7 @@ def run() -> tuple[str, int, int]:
 
     if failures and len(failures) == len(messages):   # every half failed
         raise failures[0]
+    messages += [n for n in snap_notes if n]
     if failures:
         # One half failed and the other saved: the run must not end "done".
         # What was saved stays saved; the message says which half is missing.
