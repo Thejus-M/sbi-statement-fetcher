@@ -18,5 +18,5 @@ fi
 
 cd "$PROJECT"
 mkdir -p output
-export SBI_FULL_HISTORY=1
+export SBI_FULL_HISTORY=1  # same as: bin/sbi-fetch --all
 exec .venv/bin/python -m src.main "$@"

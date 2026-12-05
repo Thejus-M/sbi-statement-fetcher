@@ -1,6 +1,7 @@
 """Settings. Credentials are read from the environment (loaded from .env) and
 are never printed or written anywhere by this project."""
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -35,4 +36,4 @@ CARD_ONLY = os.environ.get("SBI_CARD_ONLY") == "1"
 # SBI_FULL_HISTORY=1 (the sbi-fetch-all command): read every savings row YONO
 # still shows, not only down to the first rows already saved. Rows already
 # saved are not duplicated: each row is saved under an id made from its content.
-FULL_HISTORY = os.environ.get("SBI_FULL_HISTORY") == "1"
+FULL_HISTORY = os.environ.get("SBI_FULL_HISTORY") == "1" or "--all" in sys.argv[1:]

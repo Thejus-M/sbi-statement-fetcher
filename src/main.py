@@ -25,10 +25,11 @@ guard.run_main).
 """
 import sys
 from contextlib import suppress
+from datetime import date
 
 from playwright.sync_api import sync_playwright
 
-from . import browser, card, card_login, card_yono, config, login, record, record_card, snapshot, transactions
+from . import browser, card, card_login, card_yono, config, login, record, record_card, snapshot, store, transactions
 from .guard import ActionNeeded, Cancelled, FetchError, first_line, install_page_guards, run_main
 
 LOGOUT_BUTTON = "button.logout"
@@ -59,7 +60,16 @@ def read_savings(page) -> tuple[str, int, int]:
         # After the rows are saved, so a probe can never cost data: where the list
         # ended, and which date controls YONO offers on its Transactions and Statements tabs.
         transactions.probe_history(page, rows)
-    return f"SBI: {added} new transactions, {total} saved.", added, total
+    return f"SBI: {added} new transactions, {total} saved.{_mark_full('checking', last4, 'savings')}", added, total
+
+
+def _mark_full(account_type: str, last4: str, name: str) -> str:
+    """After a full-history read is saved: the account holds every row SBI shows."""
+    if not config.FULL_HISTORY or not last4:
+        return ""
+    conn = store.conn()
+    first = store.ingest.mark_full_history(conn, store.ingest.account_id("SBI", account_type, last4))
+    return f" Full history ({name}) from {date.fromisoformat(first):%d %b %Y}." if first else ""
 
 
 def _save_card(read) -> tuple[str, int, int]:
@@ -72,7 +82,7 @@ def _save_card(read) -> tuple[str, int, int]:
     due = read.overview.get("upcoming_payment_due") or read.overview.get("total_outstanding") or ""
     paid = read.overview.get("payment_status") == "PAID"
     tail = ", bill paid." if paid else (f", {due} due." if due else ".")
-    return f"Card ••{read.last4}: {added} new, {total} saved" + tail, added, total
+    return f"Card ••{read.last4}: {added} new, {total} saved" + tail + _mark_full("credit", read.last4, "card"), added, total
 
 
 def read_card_from_yono(context, page, notes: list[str] | None = None) -> tuple[str, int, int]:
