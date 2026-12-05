@@ -19,4 +19,9 @@ fi
 cd "$PROJECT"
 mkdir -p output
 export SBI_FULL_HISTORY=1  # same as: bin/sbi-fetch --all
+# The password lives in penniwise's secret store (as the widget runs it).
+PW="$HOME/.local/bin/penniwise"
+if [[ -x "$PW" ]]; then
+  exec "$PW" with-secrets sbi .venv/bin/python -m src.main "$@"
+fi
 exec .venv/bin/python -m src.main "$@"
