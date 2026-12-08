@@ -433,6 +433,8 @@ def summary_from_text(text: str) -> dict:
     if parse_date(statement_date):
         day = datetime.fromisoformat(parse_date(statement_date)).day
         out["billing_cycle"] = f"{day}{_ordinal(day)} of every month"
+        # which bill the page shows: YONO still showed the 1-Nov bill on 8-Dec, and "paid" was about that one
+        out["billed_on"] = parse_date(statement_date)
 
     # What is outstanding beyond the bill already raised is this cycle's
     # spend — next month's bill. SBI prints the two totals but not the

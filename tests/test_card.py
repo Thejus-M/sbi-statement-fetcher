@@ -271,8 +271,10 @@ class YonoCardPage(unittest.TestCase):
         self.assertEqual(self.summary["available_limit"], "")
 
     def test_a_date_on_the_page_is_never_read_as_an_amount(self):
-        for value in self.summary.values():
-            self.assertNotIn("2026", str(value).replace("Due on 21 Nov 2026", ""))
+        for key, value in self.summary.items():
+            if key != "billed_on":          # a date by design: which statement the page shows
+                self.assertNotIn("2026", str(value).replace("Due on 21 Nov 2026", ""))
+        self.assertEqual(self.summary["billed_on"], "2026-11-03")
 
 
 # SYNTHETIC: the YONO page with the paid wording the plan expects. No capture of a real paid
